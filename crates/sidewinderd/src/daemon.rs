@@ -50,6 +50,9 @@ pub struct Recovery {
     pub attempts: u32,
     /// Wait before each of those tries.
     pub retry: Duration,
+    /// Restart the OpenRGB server again after this many failed tries, because
+    /// one restart is not always enough (see [`Daemon::recover`]).
+    pub restart_every: u32,
     /// Tries of the last resort, a plain static colour, if resuming failed.
     pub fallback_attempts: u32,
     /// Wait between those tries.
@@ -68,6 +71,7 @@ impl Default for Recovery {
         Self {
             attempts: 20,
             retry: Duration::from_millis(1500),
+            restart_every: 4,
             fallback_attempts: 5,
             fallback_retry: Duration::from_secs(2),
             ready_timeout: Duration::from_secs(15),
@@ -512,6 +516,11 @@ impl Daemon {
     ///
     /// Only a streamed picture needs this: a firmware effect lives in the
     /// keyboard, and every firmware command detects the keyboard afresh.
+    ///
+    /// The OpenRGB server is restarted at the start and then again every
+    /// [`Recovery::restart_every`] failed tries: it scans for its devices only
+    /// while starting, so a single restart can come up blind and leave the
+    /// retries with nothing to talk to.
     pub fn recover(&self, reason: &str) {
         self.recover_with(reason, false);
     }
@@ -547,6 +556,18 @@ impl Daemon {
         for attempt in 1..=recovery.attempts {
             if !self.nap(recovery.retry) {
                 return;
+            }
+            // OpenRGB looks for its devices once, when it starts. A restart
+            // that raced the keyboard going away -- a suspend is enough --
+            // comes up seeing nothing, and then no number of applies can
+            // succeed. `tick`'s watchdog is held off while a recovery runs, so
+            // this loop has to give the server another chance itself.
+            let failed = attempt - 1;
+            if failed > 0
+                && failed.is_multiple_of(recovery.restart_every.max(1))
+                && let Some(server) = &self.server
+            {
+                server.restart("the server still does not see the keyboard");
             }
             let mut ops = lock(&self.ops);
             if ops.generation != generation {

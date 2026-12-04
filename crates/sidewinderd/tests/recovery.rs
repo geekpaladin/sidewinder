@@ -43,6 +43,7 @@ fn quick() -> Recovery {
     Recovery {
         attempts: 3,
         retry: Duration::from_millis(5),
+        restart_every: 4,
         fallback_attempts: 2,
         fallback_retry: Duration::from_millis(5),
         ready_timeout: Duration::from_millis(30),
@@ -219,6 +220,30 @@ fn when_resuming_keeps_failing_a_plain_visible_colour_is_applied() {
     assert_eq!((sent.effect.as_str(), sent.brightness), ("static", 80));
     let colour = sent.params.value(&sent.effect.effect().params()[0]);
     assert_eq!(colour, Value::Colour(Rgb::new(0x00, 0xAA, 0xFF)));
+}
+
+#[test]
+fn a_server_that_came_up_blind_is_restarted_again_during_one_recovery() {
+    // The OpenRGB server only scans for devices while it starts, so the
+    // restart at the top of a recovery can come up seeing no keyboard at all
+    // -- a suspend that lands on it is enough. Retrying the apply against that
+    // server can never work, and `tick` leaves a running recovery alone, so
+    // the recovery has to restart the server itself.
+    let (daemon, rec, server) = setup(Recovery {
+        attempts: 7,
+        restart_every: 2,
+        ready_timeout: Duration::ZERO,
+        ..quick()
+    });
+    apply(&daemon, "direct");
+    rec.set_connected(false);
+    daemon.recover("resumed from sleep");
+
+    assert!(
+        server.count("restart") >= 3,
+        "one restart at the top and one every 2 failed tries: {:?}",
+        server.log()
+    );
 }
 
 #[test]
